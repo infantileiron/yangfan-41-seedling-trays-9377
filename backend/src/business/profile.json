@@ -70,7 +70,7 @@
       "key": "plants",
       "label": "待起株数",
       "type": "number",
-      "min": 8,
+      "min": 1,
       "max": 128,
       "optional": false
     },
@@ -113,6 +113,24 @@
       "min": 0,
       "max": 128,
       "optional": true
+    },
+    {
+      "key": "tray_id",
+      "label": "整盘编号",
+      "type": "text",
+      "choices": null,
+      "optional": true,
+      "max_length": 120,
+      "description": "半盘交接时同一整盘的两条半盘记录共用此编号；整盘记录可留空。"
+    },
+    {
+      "key": "half_no",
+      "label": "半盘序号",
+      "type": "text",
+      "choices": null,
+      "optional": true,
+      "max_length": 16,
+      "description": "半盘记录序号，1/2 或 A/B；同一 tray_id 下两条记录各占其一。"
     }
   ],
   "parameter": {
@@ -148,6 +166,26 @@
     {
       "key": "decision",
       "label": "盘号处置"
+    },
+    {
+      "key": "tray_id",
+      "label": "整盘编号"
+    },
+    {
+      "key": "half_no",
+      "label": "半盘序号"
+    },
+    {
+      "key": "tray_needed",
+      "label": "整盘等价补苗"
+    },
+    {
+      "key": "tray_allocated",
+      "label": "整盘已配株数"
+    },
+    {
+      "key": "mode",
+      "label": "交接口径"
     }
   ],
   "chart": {

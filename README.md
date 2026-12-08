@@ -18,8 +18,9 @@
 |---|---|
 | 穴盘起苗表 | `GET /api/datasets` 查询，`POST /api/datasets` 按内容哈希登记 CSV |
 | 损耗估算任务 | `POST /api/runs` 提交异步计算，`GET /api/runs/{id}` 读取状态、结果和指标 |
-| 按盘补苗预测 | `GET /api/domain/transplant-reserves/{run_id}` 提供下游结构化数据，`GET /api/runs/{id}/csv` 导出明细 |
-| 按苗种备苗单 | `POST /api/runs/{id}/review` 复核签发，`GET /api/runs/{id}/handoff.csv` 导出已签发项目 |
+| 按盘补苗预测 | `GET /api/domain/transplant-reserves/{run_id}` 提供下游结构化数据（含每盘/每半盘回读 `trays`），`GET /api/runs/{id}/csv` 导出明细 |
+| 按苗种备苗单 | `POST /api/runs/{id}/review` 复核签发（支持同单分批/并发合并），`GET /api/runs/{id}/handoff.csv` 导出已签发项目 |
+| 半盘签发台账 | `POST /api/runs/{id}/issues`（或 `/api/domain/transplant-reserves/{id}/issue`）签发单条半盘承诺，`GET /api/runs/{id}/issues` 回读 |
 | 审计 | `GET /api/audit` 读取导入、计算、签发、退回记录 |
 
 ## 模型与输入
@@ -44,6 +45,39 @@
 运行参数 `reserve` 默认 24，范围 1–150。按待补比例顺序分配，未覆盖部分送班长补排。
 
 数据不足或输入口径不成立时，任务返回 `failed` 及诊断信息。演示使用固定种子；可用数据版本 SHA-256、运行参数与依赖版本复现。
+
+## 半盘交接（下月口径）
+
+同一整盘拆成两条半盘记录后，CSV 在原 10 列之后追加两个可选列：
+
+| CSV 字段 | 含义 | 格式 |
+|---|---|---|
+| `tray_id` | 整盘编号，同一盘的两条半盘共用 | text，≤120 字符 |
+| `half_no` | 半盘序号 `1`/`2`（也接受 `A`/`B`、`H1`/`H2`、`甲`/`乙`） | text，≤16 字符 |
+
+两列留空、且记录编号没有半盘后缀（如 `TY-P05-A`、`TY-P05-2`、`TRAY-0001_H2`）时仍按整盘处理，旧版 10 列 CSV 的估算数值与历史版本逐位一致。解析器同时接受旧版 10 列表头、12 列规范表头，以及 `盘号`/`半盘序号` 等别名表头；每份数据上限 20,000 条记录（5,000 盘 × 2 半盘，另含训练/留出队列）。
+
+校准与容差（`backend/src/business/half_tray.py`、`backend/src/business/handoff.py`）：
+
+- 两条半盘按 `(播种批 batch, tray_id)` 归为一个整盘组；模型评分时半盘的 `plants` 特征取整盘总株数，使等价半盘与整盘落在同一评分尺度。
+- 风险缓冲（正向残差 80% 分位，单位：株/整盘）与向上取整只在整盘层计一次；整盘配额再按预测损耗权重以最大余数法分摊到两条半盘，分摊合计严格等于整盘配额。
+- 同一播种批、同一苗种下，测量相同整盘与等价两半的补苗总量相差不超过 2 株；典型低损耗盘由朴素逐半盘口径的 3 株虚增为 6 株，校准后回到 3 株。迟到的第二条半盘补入后重新导入并计算，差额仍在 2 株以内。
+- 备用池按整盘层面的 `计划补苗/整盘株数` 比例排序分配，避免半盘株数减半后比例虚高、低损耗盘多占备用苗。
+
+回读与并发签发：
+
+- `GET /api/domain/transplant-reserves/{run_id}` 在原 `rows`、`crop_orders` 之外返回 `trays`：每个整盘的 `needed/allocated/committed`、`commitment_gap/within_tolerance` 与 `halves[]`（每条半盘的 `sample_id`、`half_no`、`plants`、`predicted`、`needed`、`allocated`、`committed`），以及按整盘判定的 `commitment_summary`。
+- `POST /api/runs/{run_id}/issues`（等价路径 `/api/domain/transplant-reserves/{run_id}/issue`）由复核员签发单条记录承诺，请求体 `{"sample_id": "...", "plants": 可选}`，缺省取结果中的 `allocated`；同一记录重复提交幂等。同一整盘两个半盘并发签发时，服务端用 PostgreSQL 事务级咨询锁按整盘串行化，校验两半合计承诺不超过整盘补苗 +2 株；`GET /api/runs/{run_id}/issues` 回读承诺台账。
+- 原 `POST /api/runs/{run_id}/review` 支持同一计算单分批/并发签审：样本合并去重，`approve` 时按结果 `allocated` 写入同一张承诺台账（`tray_issues` 表，`(run_id, sample_id)` 唯一）。
+
+5,000 盘（10,000 条半盘记录加训练/留出）导入并估算的独立进程峰值内存约 161 MiB，低于 256 MiB 上限：
+
+```bash
+cd backend
+python -m scripts.bench_half_memory --trays 5000
+# 输出 BENCH_OK 与「峰值内存 ... MiB（上限 256 MiB）」
+python -m pytest -q   # 16 项：归组/分摊/3→6 校准/迟到补入/HTTP 全流程/内存基准
+```
 
 ## 启动
 
